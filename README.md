@@ -1,107 +1,137 @@
-# ConBee II DualProto — Simultaneous Zigbee 3.0 + Thread 1.4 (Matter) Firmware
+# ConBee II DualProto — Simultaneous Zigbee 3.0 + Thread 1.4 (Matter)
 
-Pure `no_std` Rust firmware (RTIC v2) for the **Dresden Elektronik ConBee II** (Microchip SAMR21E18A Cortex-M0+ + AT86RF233 2.4 GHz transceiver) that turns a single ConBee II into a simultaneous:
+Pure `no_std` Rust + RTIC v2 firmware for the **Dresden Elektronik ConBee II** (SAMR21E18A + AT86RF233) that runs **Zigbee 3.0** and **Thread 1.4 / Matter** simultaneously on a single USB adapter:
 
-- **Zigbee 3.0 Coordinator NCP** (deCONZ serial protocol for Home Assistant **ZHA**) on USB CDC 0 (`...-if00`)
-- **Thread 1.4 Spinel RCP** (HDLC-framed Spinel for **OpenThread Border Router / Matter-over-Thread**) on USB CDC 1 (`...-if02`)
+| USB Interface | Symlink Suffix | Protocol | Use With |
+|---|---|---|---|
+| **CDC 0** | `...-if00` (or `/dev/conbee2-zigbee`) | deCONZ Zigbee 3.0 Coordinator NCP (`115200` baud) | Home Assistant **ZHA** |
+| **CDC 1** | `...-if02` (or `/dev/conbee2-thread`) | OpenThread 1.4 Spinel RCP (`115200` baud) | **OTBR** + **Matter Server** |
 
-Verified on real hardware with simultaneous Home Assistant ZHA (IKEA INSPELNING Zigbee 3.0 plug) and OTBR + Matter Server (IKEA KAJPLATS Matter-over-Thread bulb) sharing one ConBee II radio.
+Verified live on real hardware running Home Assistant ZHA (Zigbee 3.0 devices) and OpenThread Border Router + Matter Server (Matter-over-Thread devices) at the same time on one ConBee II.
 
-## Architecture
+---
 
-| Layer | Crate / Module | Responsibility |
-|---|---|---|
-| IEEE 802.15.4 MAC & Crypto | `rust/crates/ieee802154-mac` | Frame parsing/encoding, Imm-ACK & secured 2015 Enh-ACK, hardware-friendly AES-128 & CCM* |
-| Dual-PAN Radio Arbiter | `rust/crates/dual-radio` | Independent Zigbee & Thread PAN filtering, source-match tables, round-robin TX fairness, adaptive dual-channel TDM |
-| Thread 1.4 Spinel RCP | `rust/crates/spinel-rcp` | HDLC framing, Spinel control/data plane, Timed TX, CSL header IE injection, Link Metrics, vendor diag |
-| Zigbee 3.0 Coordinator NCP | `rust/crates/zigbee-ncp` | deCONZ SLIP protocol, ZDO/APS/NWK routing, Rejoin/Leave, Source Routing, wear-leveled NV v2 persistence |
-| SAMR21 + AT86RF233 Firmware | `rust/firmware` | RTIC v2 priority scheduler (Radio 3 > USB/Spinel 2 > Zigbee 1 > idle), AT86RF233 CCA Mode 3B (`CS AND ED`), USB composite CDC-ACM with Bulk IN ZLP, `0xFE`/`0xFD` telemetry |
+## Quick Start (Recommended: Pixi)
 
-### Flash Safety Invariants
-- **Bootloader (`0x0000..0x4FFF`)** and boot flag (`0x4FFF`) are never modified.
-- **Stock Zigbee PDS (`0x5100..0x90FF`)** is preserved untouched.
-- Both USB CDC ports monitor the 13-byte `GCFFlasher` reset-to-bootloader sequence so the adapter can always be reflashed or restored to official Dresden Elektronik firmware.
-- DualProto NV v2 state is wear-leveled in `0x3EF00..0x3FCFF` (14 × 256 B rows).
-
-## Building & Testing
-
-### Offline Protocol & Host Tests
+Install [Pixi](https://pixi.sh), clone the repo, and let Pixi install the entire toolchain (`python`, `rust`, `rust-src`, and `llvm-tools` — no manual `rustup` or ARM GCC setup needed):
 
 ```sh
-# Rust MAC, arbiter, Spinel RCP, and Zigbee NCP tests
-cargo test --manifest-path rust/Cargo.toml --locked
+git clone https://github.com/johtok/openthread-zigbee-r21.git
+cd openthread-zigbee-r21
 
-# Python release/encoder/probe unit tests (via Pixi or python3)
+# 1. Install Python, Rust, rust-src, and LLVM tools into the local Pixi environment
+pixi install
+
+# 2. (Optional) Fetch & verify Dresden Elektronik's public Type-1 bootloader key
+pixi run get-key
+
+# 3. Build the firmware and package conbee2-dualproto.type1.GCF
+pixi run build
+
+# 4. Run all Rust + Python unit tests
 pixi run test
 
-# Native C BootProbe ASan/UBSan tests (in rootless Podman)
-pixi run test-native
+# 5. Stop Home Assistant / OTBR, then dry-run & flash your ConBee II
+pixi run flash -- --dry-run
+pixi run flash
 ```
 
-### Build `.type1.GCF` Firmware Image
+### Don't want to build from source?
 
-Using a local Rust toolchain (`thumbv6m-none-eabi` + `binutils-arm-none-eabi`):
+Download the prebuilt **`conbee2-dualproto-v*.type1.GCF`** and `SHA256SUMS.txt` directly from [**GitHub Releases**](https://github.com/johtok/openthread-zigbee-r21/releases), then flash it with `GCFFlasher` (or `pixi run flash -- --image path/to/conbee2-dualproto-v0.1.0.type1.GCF`):
 
 ```sh
-cd rust/firmware
-cargo build --release --locked --target thumbv6m-none-eabi --bin conbee2-firmware
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/conbee2-firmware conbee2-dualproto.raw.bin
-python3 ../../tools/type1_encoder.py \
-  --input conbee2-dualproto.raw.bin \
-  --output conbee2-dualproto.type1.GCF
+# Stop any service holding the ConBee II serial port first
+GCFFlasher -d /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_*-if00 \
+  -f conbee2-dualproto-v0.1.0.type1.GCF
 ```
 
-Or reproducibly offline using the rootless Podman builder image (`rust/Containerfile`):
+---
+
+## Command Cheat Sheet
+
+| Command | What it does |
+|---|---|
+| `pixi install` | Installs `python`, `rust`, `rust-src`, and `llvm-tools` locally |
+| `pixi run get-key` | Downloads pinned `resultBTL.bin`, verifies SHA-256 & KAT, prints the public Type-1 key and cross-checks `tools/type1_encoder.py` |
+| `pixi run build` | Builds `conbee2-firmware` (`thumbv6m-none-eabi`), extracts `.raw.bin`, encodes `.type1.GCF`, and writes `SHA256SUMS.txt` under `.cache/release/builds/rust-dualproto-v0.1/` |
+| `pixi run flash` | Auto-detects a single ConBee II (`-if00`), flashes the built `.type1.GCF` via `GCFFlasher`, and waits for DualProto `-if00`/`-if02` enumeration |
+| `pixi run test` | Runs both Rust protocol/arbiter tests (`test-rust`) and Python encoder/workflow tests (`test-python`) |
+| `pixi run setup && pixi run build-uploader` | Optional: downloads pinned upstream inputs and builds the patched single-attempt `GCFFlasher` binary locally in `.cache/release/uploader/GCFFlasher` (requires rootless Podman) |
+| `bash rust/build-gcf.sh` | Optional: fully offline reproducible Podman container build (matches GitHub Releases bit-for-bit) |
+
+### Useful flags
 
 ```sh
-bash rust/build-gcf.sh
+# Build with experimental early-rx feature or custom output directory:
+pixi run build -- --out-dir ./dist
+pixi run build -- --features early-rx
+
+# Flash a specific device, image, or GCFFlasher binary:
+pixi run flash -- --device /dev/ttyACM0 --image ./dist/conbee2-dualproto.type1.GCF --gcfflasher /path/to/GCFFlasher
+
+# Inspect key metadata as JSON or save the raw 16-byte key:
+pixi run get-key -- --format json
+pixi run get-key -- --format raw --output public-type1.key
 ```
 
-Outputs `conbee2-dualproto.elf`, `conbee2-dualproto.raw.bin`, and `conbee2-dualproto.type1.GCF` under `.cache/release/builds/rust-dualproto-v0.1/`.
+> **Need `GCFFlasher`?** `pixi run flash` automatically checks `--gcfflasher`, `$GCFFLASHER_BIN`, `.cache/release/uploader/GCFFlasher` (built via `pixi run setup && pixi run build-uploader`), and `GCFFlasher` in your `PATH`.
 
-Prebuilt `.type1.GCF` images and SHA-256 checksums are also published automatically on every tagged release in **GitHub Releases**.
+---
+
+## Home Assistant + OTBR + Matter Setup
+
+After flashing, your ConBee II re-enumerates as two USB serial devices:
+
+- **Zigbee (CDC 0):** `/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if00`
+- **Thread (CDC 1):** `/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02`
+
+1. **Physical placement (important):** Plug the ConBee II into a **USB 2.0 port using a short USB 2.0 extension cable** (0.5–1 m) away from USB 3.0 hubs/drives and metal laptop/server chassis. USB 3.0 drives can raise the 2.4 GHz noise floor by ~25 dB, and metal chassis attenuate 2.4 GHz signals by ~15 dB.
+2. **Optional udev symlinks:** Install `deploy/99-conbee2-dualproto.rules` to create `/dev/conbee2-zigbee` and `/dev/conbee2-thread`:
+   ```sh
+   sudo cp deploy/99-conbee2-dualproto.rules /etc/udev/rules.d/
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   ```
+3. **Home Assistant ZHA (Zigbee):**
+   - Go to **Settings → Devices & Services → Add Integration → Zigbee Home Automation (ZHA)**.
+   - Select serial port **`...-if00`** (or `/dev/conbee2-zigbee`), Radio type **`deCONZ`**, baud rate **`115200`**, flow control **`None`**.
+4. **OpenThread Border Router + Matter (Thread):**
+   - Configure OTBR with `OT_RCP_DEVICE="spinel+hdlc+uart:///dev/serial/by-id/...-if02?uart-baudrate=115200"` (see `deploy/otbr-dualproto-start.sh` and `deploy/otbr-dualproto.service` for a ready-to-use Docker + systemd setup).
+   - Connect Home Assistant's **Thread** and **Matter** integrations to your OTBR REST API (`:8081`) and Matter Server (`ws://127.0.0.1:5580/ws`).
+5. **Channel tip:** Put Zigbee and Thread on the **same 802.15.4 channel** (e.g. Channel 15) for zero-overhead simultaneous operation. Different channels also work via automatic 20 ms adaptive TDM.
+
+---
 
 ## Type-1 GCF Format & Public Bootloader Key
 
-ConBee II `.GCF` firmware images use the vendor bootloader's Type-1 XTEA container format (`tools/type1_encoder.py`). The 16-byte Type-1 XTEA key (`4335df8978198828ad2cf2446ffe01ae`) is a **public bootloader parameter** (not a device-specific secret) published by Dresden Elektronik:
+ConBee II `.GCF` firmware images use the vendor bootloader's Type-1 XTEA container format (`tools/type1_encoder.py`). The 16-byte Type-1 XTEA key (`4335df8978198828ad2cf2446ffe01ae`) is a **public bootloader parameter** published by Dresden Elektronik — not a device-specific secret:
 
-- **Upstream source:** [`dresden-elektronik/openthread-r21` — `resultBTL.bin`](https://github.com/dresden-elektronik/openthread-r21/blob/f5de734b82714599ff69268a4370b7c35736182f/resultBTL.bin) (commit `f5de734b82714599ff69268a4370b7c35736182f`, 20,480 bytes, SHA-256 `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`)
-- **ROM location:** 16 bytes at file offset `0x3F88` (copied by the bootloader reset table to SRAM slot `0x200000B4`)
-- **In this repository:** `KEY` in [`tools/type1_encoder.py`](tools/type1_encoder.py), automatically extracted and cross-checked against the pinned ROM and known-answer vector by [`tools/release_workflow.py`](tools/release_workflow.py) (`pixi run setup`)
-- **Fetch & verify automatically:**
+- **Upstream ROM:** [`dresden-elektronik/openthread-r21` — `resultBTL.bin`](https://github.com/dresden-elektronik/openthread-r21/blob/f5de734b82714599ff69268a4370b7c35736182f/resultBTL.bin)
+  - Commit: `f5de734b82714599ff69268a4370b7c35736182f`
+  - Size / SHA-256: `20,480` bytes / `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`
+  - Key location: 16 bytes at file offset `0x3F88` (copied to SRAM `0x200000B4` at boot)
+- **Fetch & verify automatically:** Run `pixi run get-key` (uses `tools/fetch_type1_key.py`), which downloads `resultBTL.bin`, verifies exact size and SHA-256, extracts the 16 bytes at `0x3F88`, checks the `ConBee I` XTEA known-answer vector (`83535f6d22b5084f`), and verifies `tools/type1_encoder.py` matches.
 
-```sh
-python3 tools/fetch_type1_key.py --verify-encoder
-# Or save raw 16-byte key / JSON metadata:
-python3 tools/fetch_type1_key.py --format json
-python3 tools/fetch_type1_key.py --format raw --output public-type1.key
-```
+---
 
-## Flashing & Recovery
+## Flash Safety & Recovery
 
-Flash `conbee2-dualproto.type1.GCF` with `GCFFlasher` (or this repo's guarded single-attempt uploader via `pixi run build-uploader`):
+- **Vendor bootloader (`0x0000..0x4FFF`)** and boot flag (`0x4FFF`) are never written.
+- **Stock Zigbee PDS (`0x5100..0x90FF`)** is preserved untouched.
+- **DualProto NV v2 state** is wear-leveled in `0x3EF00..0x3FCFF` (14 × 256 B rows).
+- **Always recoverable:** Both CDC 0 (`-if00`) and CDC 1 (`-if02`) monitor the 13-byte `GCFFlasher` bootloader reset sequence. To revert to official Dresden Elektronik Zigbee or Thread firmware at any time, simply flash the official `.GCF` file onto `-if00` with `GCFFlasher` (or `pixi run flash -- --image official.GCF`).
 
-```sh
-# Stop any service using the ConBee II first (e.g. Home Assistant / OTBR)
-GCFFlasher -d /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_*-if00 \
-  -f conbee2-dualproto.type1.GCF
-```
+---
 
-After flashing, the adapter re-enumerates as a dual-port composite USB CDC device:
-- `.../usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if00` → **Zigbee (ZHA / deCONZ)**
-- `.../usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02` → **Thread (OTBR / Spinel)**
+## Architecture & Reference Docs
 
-To revert to official Dresden Elektronik firmware at any time, flash any official ConBee II `.GCF` image onto `-if00` (or replug in bootloader mode).
-
-## Home Assistant + OTBR Setup
-
-1. **Physical placement:** Use a short **USB 2.0 extension cable** away from USB 3.0 hubs/drives and metal laptop/server chassis for best 2.4 GHz SNR.
-2. **Optional udev symlinks:** Install `deploy/99-conbee2-dualproto.rules` to create `/dev/conbee2-zigbee` and `/dev/conbee2-thread`.
-3. **Home Assistant ZHA:** Add the **Zigbee Home Automation** integration → Radio type **deCONZ** → serial path `...-if00` at `115200` baud (no flow control).
-4. **OpenThread Border Router (`otbr-agent`):** Point `OT_RCP_DEVICE` at `spinel+hdlc+uart:///dev/serial/by-id/...-if02?uart-baudrate=115200` (see `deploy/otbr-dualproto-start.sh` and `deploy/otbr-dualproto.service`).
-5. **Channel alignment:** Running Zigbee and Thread on the same 802.15.4 channel (e.g. Ch 15) eliminates TDM switching overhead; different channels are also supported via adaptive 20 ms TDM.
-
-## Diagnostics & Documentation
+| Crate / Path | Role |
+|---|---|
+| `rust/crates/ieee802154-mac` | IEEE 802.15.4 frame parser/builder, Imm-ACK & secured 2015 Enh-ACK, AES-128 & CCM* |
+| `rust/crates/dual-radio` | Dual-PAN arbiter, source-match tables, round-robin TX queue, adaptive dual-channel TDM |
+| `rust/crates/spinel-rcp` | Thread 1.4 HDLC/Spinel RCP, Timed TX, CSL header IE injection, Link Metrics |
+| `rust/crates/zigbee-ncp` | Zigbee 3.0 Coordinator NCP (deCONZ SLIP), ZDO/APS/NWK routing, Rejoin/Leave, NV v2 |
+| `rust/firmware` | SAMR21 + AT86RF233 RTIC v2 firmware (Radio 3 > USB/Spinel 2 > Zigbee 1 > idle), CCA Mode 3B (`CS AND ED`), USB Bulk IN ZLP, `0xFE`/`0xFD` telemetry |
 
 - [RTIC performance & `0xFD`/`0xFC` telemetry](docs/rtic-perf.md)
 - [Source provenance and licenses](docs/provenance-and-licenses.md)

@@ -1,15 +1,23 @@
 [workspace]
 name = "conbee2-zigbee-thread"
 version = "0.1.0"
-description = "Linux research workflow for ConBee II firmware experiments"
+description = "ConBee II DualProto: simultaneous Zigbee 3.0 NCP + Thread 1.4 Spinel RCP firmware (Rust + RTIC v2)"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
 [dependencies]
 python = "3.12.*"
+rust = ">=1.85,<2"
+rust-src = ">=1.85,<2"
+llvm-tools = ">=19"
 
 [tasks]
-test = { cmd = "python -m unittest tests.test_public_release tests.test_type1_encoder_public tests.test_conbee_usb_probe tests.test_uploader_gate_patch -v", env = { PYTHONDONTWRITEBYTECODE = "1" } }
+get-key = "python tools/fetch_type1_key.py --verify-encoder"
+build = "python tools/build_dualproto.py"
+flash = "python tools/flash_dualproto.py"
+test-rust = "cargo test --manifest-path rust/Cargo.toml --locked"
+test-python = { cmd = "python -m unittest tests.test_public_release tests.test_type1_encoder_public tests.test_fetch_type1_key tests.test_conbee_usb_probe tests.test_uploader_gate_patch -v", env = { PYTHONDONTWRITEBYTECODE = "1" } }
+test = { depends-on = ["test-rust", "test-python"] }
 setup = "python tools/release_workflow.py setup"
 test-fixtures = "python tools/release_workflow.py test-fixtures"
 test-native = "python tools/release_workflow.py test-native"
