@@ -81,52 +81,121 @@ pixi run get-key -- --format raw --output public-type1.key
 
 ---
 
-## Home Assistant + OTBR + Matter Setup
+## Home Assistant Setup (Zigbee + Thread + Matter)
 
-After flashing, your ConBee II re-enumerates as two USB serial devices:
+After flashing, list your two ConBee II DualProto USB serial ports:
 
-- **Zigbee (CDC 0):** `/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if00`
-- **Thread (CDC 1):** `/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02`
+```sh
+ls -la /dev/serial/by-id/*ConBee_II_DualProto*
+```
 
-### 1. Physical placement & udev (recommended)
-- Plug the ConBee II into a **USB 2.0 port using a short USB 2.0 extension cable** (0.5–1 m) away from USB 3.0 hubs/drives and metal laptop/server chassis. USB 3.0 drives can raise the 2.4 GHz noise floor by ~25 dB, and metal chassis attenuate 2.4 GHz signals by ~15 dB.
-- Optional udev symlinks (`/dev/conbee2-zigbee` and `/dev/conbee2-thread`):
+You will see two interfaces for the same adapter:
+- **`...-if00`** → Zigbee (ZHA / deCONZ)
+- **`...-if02`** → Thread (OpenThread Border Router / Spinel)
+
+### 1. Physical placement & optional udev symlinks
+- Plug the ConBee II into a **USB 2.0 port using a short USB 2.0 extension cable** (0.5–1 m) away from USB 3.0 hubs/drives and metal cases. USB 3.0 drives can raise the 2.4 GHz noise floor by ~25 dB, and metal enclosures attenuate 2.4 GHz signals by ~15 dB.
+- Optional: create stable `/dev/conbee2-zigbee` and `/dev/conbee2-thread` symlinks on Linux:
   ```sh
   sudo cp deploy/99-conbee2-dualproto.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
 
-### 2. Start OTBR + Matter Server
-- **Home Assistant Container / Docker (recommended):** Use the included [`deploy/compose.yaml`](deploy/compose.yaml):
-  ```sh
-  export CONBEE2_THREAD_DEV="/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02"
-  export OT_INFRA_IF="eth0"
-  docker compose -f deploy/compose.yaml up -d
-  ```
-  (For standalone systemd + OTBR, see `deploy/otbr-dualproto-start.sh` and `deploy/otbr-dualproto.service`.)
-- **Home Assistant OS (HAOS) / Supervised:** Install the official **OpenThread Border Router** and **Matter Server** add-ons, set the OTBR device to `...-if02`, baud rate `115200`, and **hardware flow control OFF**.
+### 2. Run OTBR + Matter Server
 
-### 3. Add Integrations in Home Assistant
+#### Option A: Docker Compose (Linux / Raspberry Pi / Home Assistant Container)
+Copy-paste into a `compose.yaml` (or use [`deploy/compose.yaml`](deploy/compose.yaml) directly):
+
+```yaml
+services:
+  otbr:
+    image: openthread/otbr:latest
+    container_name: otbr
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    environment:
+      OT_RCP_DEVICE: "spinel+hdlc+uart:///dev/ttyRCP?uart-baudrate=115200"
+      OT_INFRA_IF: "${OT_INFRA_IF:-eth0}"   # change to your LAN interface (e.g. eth0, wlan0, enp0s3)
+      OT_THREAD_IF: "wpan0"
+      OT_REST_LISTEN_ADDR: "127.0.0.1"
+      OT_REST_LISTEN_PORT: "8081"
+    devices:
+      - "${CONBEE2_THREAD_DEV:-/dev/conbee2-thread}:/dev/ttyRCP"
+      - "/dev/net/tun:/dev/net/tun"
+    volumes:
+      - ./otbr-data:/var/lib/thread
+
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    container_name: matter-server
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - apparmor=unconfined
+    command:
+      - --storage-path
+      - /data
+      - --primary-interface
+      - "${OT_INFRA_IF:-eth0}"
+    volumes:
+      - ./matter-data:/data
+      - /run/dbus:/run/dbus:ro
+```
+
+Start it (auto-detecting your `-if02` port):
+
+```sh
+export CONBEE2_THREAD_DEV="$(ls /dev/serial/by-id/*ConBee_II_DualProto*-if02 | head -n1)"
+export OT_INFRA_IF="eth0"   # or wlan0 / your primary LAN interface
+docker compose -f deploy/compose.yaml up -d
+```
+
+Verify Thread is up (optional):
+
+```sh
+docker exec otbr ot-ctl state          # should report "leader" or "router"
+docker exec otbr ot-ctl channel        # e.g. 15
+```
+
+#### Option B: Home Assistant OS (HAOS) / Supervised Add-ons
+1. Install the official **OpenThread Border Router** add-on and configure:
+   ```yaml
+   device: /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02
+   baudrate: "115200"
+   flow_control: false
+   otbr_log_level: notice
+   ```
+2. Install and start the official **Matter Server** add-on.
+
+### 3. Configure Integrations in Home Assistant UI
 1. **Zigbee (ZHA):**
-   - **Settings → Devices & Services → Add Integration → Zigbee Home Automation (ZHA)**
-   - Serial path: **`...-if00`** (or `/dev/conbee2-zigbee`), Radio type: **`deCONZ`**, Baud rate: **`115200`**, Flow control: **`None`**
-   - Pick a channel (e.g. **Channel 15**) and form or restore your Zigbee network.
+   - Go to **Settings → Devices & Services → Add Integration → Zigbee Home Automation (ZHA)**.
+   - Serial Device Path: **`...-if00`** (or `/dev/conbee2-zigbee`)
+   - Radio Type: **`deCONZ`** · Speed: **`115200`** · Data flow control: **`None`**
+   - Form (or restore) your Zigbee network — e.g. on **Channel 15**.
 2. **OpenThread Border Router & Thread:**
-   - **Settings → Devices & Services → Add Integration → OpenThread Border Router** → URL: `http://127.0.0.1:8081` (or your OTBR host IP).
-   - Open the **Thread** integration → **Configure** → select your OTBR network → **Make preferred network** (and click **Use for Android/iOS credentials** if commissioning from the HA companion app).
+   - Go to **Settings → Devices & Services → Add Integration → OpenThread Border Router** → URL: `http://127.0.0.1:8081` (skip if auto-discovered on HAOS).
+   - Open the **Thread** integration → **Configure** → select your OTBR network → **Make preferred network** (and **Use for Android/iOS credentials** if pairing from the Home Assistant mobile app).
 3. **Matter:**
-   - **Settings → Devices & Services → Add Integration → Matter** → URL: `ws://127.0.0.1:5580/ws`.
-   - You can now pair Zigbee devices via ZHA and Matter-over-Thread devices via Matter simultaneously.
+   - Go to **Settings → Devices & Services → Add Integration → Matter** → WebSocket URL: `ws://127.0.0.1:5580/ws` (skip if auto-discovered on HAOS).
+   - Pair Zigbee devices under **ZHA** and Matter-over-Thread devices under **Matter** simultaneously.
 
-### 4. Channel alignment & Proxmox LXC tip
-- **Same channel = zero TDM overhead:** Keeping Zigbee and Thread on the **same 802.15.4 channel** (e.g. Ch 15) avoids radio channel switching. Different channels also work automatically via 20 ms adaptive TDM.
-- **Proxmox LXC passthrough:** Pass `/dev/net/tun` plus both `-if00` and `-if02` into `/etc/pve/lxc/<VMID>.conf`:
-  ```ini
-  dev0: /dev/net/tun
-  dev1: /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if00
-  dev2: /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02
-  ```
-  *(Always stop the LXC before flashing and start it again after DualProto re-enumerates.)*
+### 4. Channel tip & optional container notes
+- **Same channel = zero TDM overhead:** Keeping Zigbee and Thread on the **same 802.15.4 channel** (e.g. Ch 15) eliminates radio channel switching. Different channels also work automatically via 20 ms adaptive TDM.
+
+<details>
+<summary>Optional: passing both ports into a Proxmox LXC container</summary>
+
+Add `/dev/net/tun` and both serial interfaces to `/etc/pve/lxc/<VMID>.conf` (stop the container before flashing and start it again after DualProto re-enumerates):
+
+```ini
+dev0: /dev/net/tun
+dev1: /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if00
+dev2: /dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02
+```
+
+</details>
 
 ---
 
