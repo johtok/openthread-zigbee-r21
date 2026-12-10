@@ -18,7 +18,7 @@ The ARM GNU toolchain archive is pinned by URL and SHA256 in the workflow. Debia
 
 ## Public bootloader key source
 
-The fixed 16-byte type1 key is read from offset `0x3f88` of `resultBTL.bin` at the immutable commit `f5de734b82714599ff69268a4370b7c35736182f`. The ROM is pinned at 20,480 bytes and SHA256 `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`. Setup verifies the full ROM, exact extracted key, encoder's fixed parameter, and the `ConBee I` known-answer vector before packaging.
+The fixed 16-byte type1 key (`4335df8978198828ad2cf2446ffe01ae`, used in `tools/type1_encoder.py`) is read from offset `0x3f88` of Dresden Elektronik's public [`resultBTL.bin`](https://github.com/dresden-elektronik/openthread-r21/blob/f5de734b82714599ff69268a4370b7c35736182f/resultBTL.bin) in `dresden-elektronik/openthread-r21` at the immutable commit `f5de734b82714599ff69268a4370b7c35736182f`. The ROM is pinned at 20,480 bytes and SHA256 `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`. Setup verifies the full ROM, exact extracted key, encoder's fixed parameter, and the `ConBee I` known-answer vector before packaging.
 
 ## Official restoration image
 

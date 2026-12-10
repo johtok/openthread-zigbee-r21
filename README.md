@@ -61,6 +61,14 @@ Outputs `conbee2-dualproto.elf`, `conbee2-dualproto.raw.bin`, and `conbee2-dualp
 
 Prebuilt `.type1.GCF` images and SHA-256 checksums are also published automatically on every tagged release in **GitHub Releases**.
 
+## Type-1 GCF Format & Public Bootloader Key
+
+ConBee II `.GCF` firmware images use the vendor bootloader's Type-1 XTEA container format (`tools/type1_encoder.py`). The 16-byte Type-1 XTEA key (`4335df8978198828ad2cf2446ffe01ae`) is a **public bootloader parameter** (not a device-specific secret) published by Dresden Elektronik:
+
+- **Upstream source:** [`dresden-elektronik/openthread-r21` — `resultBTL.bin`](https://github.com/dresden-elektronik/openthread-r21/blob/f5de734b82714599ff69268a4370b7c35736182f/resultBTL.bin) (commit `f5de734b82714599ff69268a4370b7c35736182f`, 20,480 bytes, SHA-256 `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`)
+- **ROM location:** 16 bytes at file offset `0x3F88` (copied by the bootloader reset table to SRAM slot `0x200000B4`)
+- **In this repository:** `KEY` in [`tools/type1_encoder.py`](tools/type1_encoder.py), automatically extracted and cross-checked against the pinned ROM and known-answer vector by [`tools/release_workflow.py`](tools/release_workflow.py) (`pixi run setup`)
+
 ## Flashing & Recovery
 
 Flash `conbee2-dualproto.type1.GCF` with `GCFFlasher` (or this repo's guarded single-attempt uploader via `pixi run build-uploader`):
