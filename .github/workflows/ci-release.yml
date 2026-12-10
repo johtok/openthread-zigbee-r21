@@ -41,6 +41,7 @@ jobs:
           python3 -m unittest \
             tests.test_public_release \
             tests.test_type1_encoder_public \
+            tests.test_fetch_type1_key \
             tests.test_conbee_usb_probe \
             tests.test_uploader_gate_patch -v
       - name: Run native C BootProbe ASan/UBSan tests

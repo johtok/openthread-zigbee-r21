@@ -68,6 +68,14 @@ ConBee II `.GCF` firmware images use the vendor bootloader's Type-1 XTEA contain
 - **Upstream source:** [`dresden-elektronik/openthread-r21` — `resultBTL.bin`](https://github.com/dresden-elektronik/openthread-r21/blob/f5de734b82714599ff69268a4370b7c35736182f/resultBTL.bin) (commit `f5de734b82714599ff69268a4370b7c35736182f`, 20,480 bytes, SHA-256 `b020e1c9091f01b7d15bcdea2103ccb2cbf407411ae4d4b7e13d9977574b9995`)
 - **ROM location:** 16 bytes at file offset `0x3F88` (copied by the bootloader reset table to SRAM slot `0x200000B4`)
 - **In this repository:** `KEY` in [`tools/type1_encoder.py`](tools/type1_encoder.py), automatically extracted and cross-checked against the pinned ROM and known-answer vector by [`tools/release_workflow.py`](tools/release_workflow.py) (`pixi run setup`)
+- **Fetch & verify automatically:**
+
+```sh
+python3 tools/fetch_type1_key.py --verify-encoder
+# Or save raw 16-byte key / JSON metadata:
+python3 tools/fetch_type1_key.py --format json
+python3 tools/fetch_type1_key.py --format raw --output public-type1.key
+```
 
 ## Flashing & Recovery
 
