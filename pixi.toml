@@ -1,0 +1,20 @@
+[workspace]
+name = "conbee2-zigbee-thread"
+version = "0.1.0"
+description = "Linux research workflow for ConBee II firmware experiments"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.12.*"
+
+[tasks]
+test = { cmd = "python -m unittest tests.test_public_release tests.test_type1_encoder_public tests.test_conbee_usb_probe tests.test_uploader_gate_patch -v", env = { PYTHONDONTWRITEBYTECODE = "1" } }
+setup = "python tools/release_workflow.py setup"
+test-fixtures = "python tools/release_workflow.py test-fixtures"
+test-native = "python tools/release_workflow.py test-native"
+test-uploader = "python tools/release_workflow.py test-uploader"
+build-uploader = "python tools/release_workflow.py build-uploader"
+firmware-build = "python tools/release_workflow.py firmware-build"
+flash-build = "python tools/release_workflow.py flash-build"
+flash-official = "python tools/release_workflow.py flash-official"

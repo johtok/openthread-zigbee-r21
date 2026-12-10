@@ -1,0 +1,13 @@
+[Unit]
+Description=ConBee II DualProto OpenThread Border Router (otbr-dualproto)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/otbr-dualproto-start.sh
+ExecStop=/usr/bin/docker stop otbr-dualproto
+
+[Install]
+WantedBy=multi-user.target

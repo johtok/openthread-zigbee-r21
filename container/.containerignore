@@ -1,0 +1,6 @@
+*
+!Containerfile
+!build-bootprobe.sh
+!test-bootprobe.sh
+!build-gcfflasher.sh
+!test-uploader.sh

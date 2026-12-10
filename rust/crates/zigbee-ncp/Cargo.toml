@@ -1,0 +1,13 @@
+[package]
+name = "zigbee-ncp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dual-radio.workspace = true
+heapless.workspace = true
+ieee802154-mac.workspace = true
+
+[dev-dependencies]
+spinel-rcp.workspace = true

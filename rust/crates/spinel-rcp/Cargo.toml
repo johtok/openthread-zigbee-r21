@@ -1,0 +1,10 @@
+[package]
+name = "spinel-rcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dual-radio.workspace = true
+heapless.workspace = true
+ieee802154-mac.workspace = true

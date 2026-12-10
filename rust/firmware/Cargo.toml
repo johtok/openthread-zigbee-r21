@@ -1,0 +1,42 @@
+[package]
+name = "conbee2-firmware"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = { version = "0.7", features = ["device"] }
+rtic = { version = "2.4", features = ["thumbv6-backend"] }
+# RTIC's executor requires CAS to compile even when no async tasks are used.
+portable-atomic = { version = "1", features = ["critical-section"] }
+panic-halt = "0.2"
+usb-device = { version = "0.3", features = ["control-buffer-256"] }
+usbd-serial = "0.2"
+heapless = { version = "0.8", default-features = false }
+ieee802154-mac = { path = "../crates/ieee802154-mac" }
+dual-radio = { path = "../crates/dual-radio" }
+spinel-rcp = { path = "../crates/spinel-rcp" }
+zigbee-ncp = { path = "../crates/zigbee-ncp" }
+
+[features]
+default = []
+bootprobe = []
+# Experimental until long-frame OTA ACK timing is verified.
+early-rx = []
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 2
+strip = false
+
+# Compile 802.15.4 MAC/AES-CCM* and dual-PAN RX/ACK path for maximum speed so
+# 127-byte Imm-ACK and secured 802.15.4-2015 Enh-ACK hit 192 us AIFS turnaround.
+[profile.release.package.ieee802154-mac]
+opt-level = 3
+
+[profile.release.package.dual-radio]
+opt-level = 3

@@ -1,0 +1,40 @@
+# Local reproducible-build inputs, outputs and verification evidence
+.cache/
+.pixi/
+artifacts/
+research/
+source/
+*.log
+*.bin
+*.GCF
+*.gcf
+*.elf
+*.o
+*.a
+
+# Python/build outputs
+__pycache__/
+*.py[cod]
+out/
+build/
+
+# Original private handoff and planning notes; curated public docs are in docs/.
+/CONBEE2_ZIGBEE_THREAD_HANDOFF.md
+/NOTES.md
+/PLAN.md
+/SPEC.md
+/docs/public-release-spec.md
+/docs/public-release-plan.md
+
+# Historical lab-only code/tests require private captures, decoded oracle files,
+# root-only fixed-device assumptions, or non-distributable firmware fixtures.
+/tools/recovery_supervisor.py
+/tools/visible_string_slice.py
+/tests/test_recovery_supervisor.py
+/tests/test_visible_string_slice.py
+/tests/test_type1_encoder.py
+
+# Keep only the reviewed release patches.
+/patches/*
+!/patches/bootprobe-source.diff
+!/patches/g1-single-attempt-flasher.patch

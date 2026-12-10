@@ -1,0 +1,7 @@
+# Stable persistent symlinks for ConBee II DualProto (Zigbee CDC 0 + Thread CDC 1)
+# Install on Linux/Raspberry Pi:
+#   sudo cp deploy/99-conbee2-dualproto.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1cf1", ATTRS{idProduct}=="0030", ATTRS{product}=="ConBee II DualProto*", ENV{ID_USB_INTERFACE_NUM}=="00", SYMLINK+="conbee2-zigbee", GROUP="dialout", MODE="0660"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1cf1", ATTRS{idProduct}=="0030", ATTRS{product}=="ConBee II DualProto*", ENV{ID_USB_INTERFACE_NUM}=="02", SYMLINK+="conbee2-thread", GROUP="dialout", MODE="0660"

@@ -1,0 +1,160 @@
+name: CI & Firmware Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-tests:
+    name: Rust Protocol & Arbiter Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+  python-and-native-tests:
+    name: Python & Native C Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python workflow & encoder unit tests
+        run: |
+          python3 -m unittest \
+            tests.test_public_release \
+            tests.test_type1_encoder_public \
+            tests.test_conbee_usb_probe \
+            tests.test_uploader_gate_patch -v
+      - name: Run native C BootProbe ASan/UBSan tests
+        working-directory: tests/native/bootprobe
+        run: |
+          for src in harness boundaries reset-boundaries clock-timeout independent; do
+            gcc -std=c99 -Wall -Wextra -Wpedantic -Werror \
+              -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+              -Iinclude "${src}.c" -o "/tmp/${src}"
+            "/tmp/${src}"
+          done
+
+  build-firmware:
+    name: Build ConBee II DualProto Firmware (thumbv6m)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ARM binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv6m-none-eabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/firmware -> target
+      - name: Build release firmware (default)
+        working-directory: rust/firmware
+        run: |
+          cargo build --release --locked --target thumbv6m-none-eabi --bin conbee2-firmware
+      - name: Check experimental early-rx feature compiles
+        working-directory: rust/firmware
+        run: |
+          cargo check --release --locked --target thumbv6m-none-eabi --bin conbee2-firmware --features early-rx
+      - name: Package Type-1 GCF & checksums
+        run: |
+          mkdir -p dist
+          ELF="rust/firmware/target/thumbv6m-none-eabi/release/conbee2-firmware"
+          cp "$ELF" dist/conbee2-dualproto.elf
+          arm-none-eabi-objcopy -O binary "$ELF" dist/conbee2-dualproto.raw.bin
+          arm-none-eabi-size -A "$ELF"
+          python3 tools/type1_encoder.py \
+            --input dist/conbee2-dualproto.raw.bin \
+            --output dist/conbee2-dualproto.type1.GCF
+          GCF_SIZE=$(stat -c%s dist/conbee2-dualproto.type1.GCF)
+          echo "Packaged GCF size: ${GCF_SIZE} bytes"
+          test "$GCF_SIZE" -gt 10000 -a "$GCF_SIZE" -lt 200000
+          (cd dist && sha256sum conbee2-dualproto.type1.GCF conbee2-dualproto.raw.bin conbee2-dualproto.elf > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conbee2-dualproto-firmware
+          path: dist/
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust-tests, python-and-native-tests, build-firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: conbee2-dualproto-firmware
+          path: dist
+      - name: Prepare versioned release assets
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-assets
+          cp dist/conbee2-dualproto.type1.GCF "release-assets/conbee2-dualproto-${TAG}.type1.GCF"
+          cp dist/conbee2-dualproto.raw.bin "release-assets/conbee2-dualproto-${TAG}.raw.bin"
+          cp dist/conbee2-dualproto.elf "release-assets/conbee2-dualproto-${TAG}.elf"
+          (cd release-assets && sha256sum "conbee2-dualproto-${TAG}.type1.GCF" "conbee2-dualproto-${TAG}.raw.bin" "conbee2-dualproto-${TAG}.elf" > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          tag = os.environ["TAG"]
+          checksums = pathlib.Path("release-assets/SHA256SUMS.txt").read_text().strip()
+          notes = f"""## ConBee II DualProto Firmware ({tag})
+
+          Simultaneous **Zigbee 3.0 Coordinator NCP** (deCONZ / ZHA on USB CDC 0, `-if00`) and **Thread 1.4 Spinel RCP** (OTBR / Matter-over-Thread on USB CDC 1, `-if02`) for the Dresden Elektronik **ConBee II** (SAMR21E18A + AT86RF233), written in pure `no_std` Rust with RTIC v2.
+
+          ### Highlights
+          - Dual USB CDC-ACM composite device (`-if00` deCONZ Zigbee 3.0 NCP, `-if02` Thread 1.4 Spinel RCP)
+          - RTIC v2 priority tiers: Radio/EIC/TC4/TC5 (3) > USB/Spinel (2) > Zigbee (1) > idle sleep
+          - AT86RF233 IEEE 802.15.4 CCA Mode 3B (`CS AND ED`) for resilience against USB 3.0 / host broadband EMI
+          - Thread 1.4 Timed TX, CSL header IE injection, Link Metrics, and dual-channel adaptive TDM
+          - Zigbee 3.0 coordinator with wear-leveled NV v2 persistence, Rejoin/Leave, Source Routing, ZDO LQI/RTG, and live telemetry (`0xFE` / `0xFD`)
+          - Safe flash layout preserving the vendor bootloader (`0x0000..0x4FFF`) and stock PDS (`0x5100..0x90FF`)
+
+          ### SHA-256 Checksums
+          ```text
+          {checksums}
+          ```
+          """
+          pathlib.Path("release-notes.md").write_text("\n".join(line.lstrip() if line.startswith("          ") else line for line in notes.splitlines()) + "\n")
+          PY
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "ConBee II DualProto ${TAG}" \
+              --notes-file release-notes.md
+          fi

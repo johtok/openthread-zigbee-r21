@@ -1,0 +1,22 @@
+FROM docker.io/library/debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+
+ARG DEBIAN_SNAPSHOT=20261010T000000Z
+RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n' "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
+ && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' "$DEBIAN_SNAPSHOT" >> /etc/apt/sources.list \
+ && rm -f /etc/apt/sources.list.d/debian.sources \
+ && printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99snapshot \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      cmake=3.25.1-1 ninja-build=1.11.1-2~deb12u1 make=4.3-4.1 \
+      git=1:2.39.5-0+deb12u2 gcc=4:12.2.0-3 g++=4:12.2.0-3 libc6-dev=2.36-9+deb12u14 python3 \
+ && mkdir -p /usr/local/share \
+ && dpkg-query -W -f='${Version}\n' python3 | tee /usr/local/share/builder-python3-version \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /work /tmp && chown -R 1000:1000 /work /tmp
+USER 1000:1000
+WORKDIR /work
+COPY --chown=1000:1000 build-bootprobe.sh /usr/local/bin/build-bootprobe.sh
+COPY --chown=1000:1000 test-bootprobe.sh /usr/local/bin/test-bootprobe.sh
+COPY --chown=1000:1000 test-uploader.sh /usr/local/bin/test-uploader.sh
+COPY --chown=1000:1000 build-gcfflasher.sh /usr/local/bin/build-gcfflasher.sh

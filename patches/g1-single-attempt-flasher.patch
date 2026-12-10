@@ -1,0 +1,109 @@
+diff --git i/gcf.c w/gcf.c
+index a0c5d38..2f7f30a 100644
+--- i/gcf.c
++++ w/gcf.c
+@@ -1871,7 +1878,7 @@ void GCF_Received(GCF *gcf, const unsigned char *data, int len)
+ 
+     Assert(len > 0);
+ 
+-    /*gcfDebugHex(gcf, "recv", data, len);*/
++    gcfDebugHex(gcf, "recv", data, len);
+ 
+     if (gcf->task == T_SNIFF ||
+         gcf->state == ST_BootloaderQuery ||
+@@ -2259,6 +2266,10 @@ static void gcfScheduleEventAction(GCF *gcf)
+ 
+ static void gcfRetry(GCF *gcf)
+ {
++    UI_Puts(gcf, "SINGLE_ATTEMPT: stopping at retry boundary\n");
++    PL_ShutDown();
++    return;
++
+     PL_time_t now;
+     U_SStream *ss;
+ 
+@@ -2865,4 +2876,4 @@ static void gcfCommandReadFlash(unsigned addr, unsigned size)
+     U_bstream_put_u8(&bs, size);
+ 
+     PROT_SendFlagged(cmd, bs.pos);
+-}
+\ No newline at end of file
++}
+diff --git i/gcf.h w/gcf.h
+index 1471568..399b67d 100644
+--- i/gcf.h
++++ w/gcf.h
+@@ -134,6 +134,7 @@ int PL_GetDevices(Device *devs, unsigned max);
+     \returns GCF_SUCCESS or GCF_FAILED
+  */
+ GCF_Status PL_Connect(const char *path, PL_Baudrate baudrate);
++int PL_RequireUploadAuthorization(void);
+ 
+ /*! Closed the serial port connection. */
+ void PL_Disconnect(void);
+diff --git i/main_posix.c w/main_posix.c
+index e865680..0a8ec6e 100644
+--- i/main_posix.c
++++ w/main_posix.c
+@@ -22,6 +22,8 @@
+ #include <dlfcn.h>
+ #include <termios.h> /* POSIX terminal control definitions */
+ #include <signal.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ 
+ #include "gcf.h"
+ #include "protocol.h"
+@@ -188,6 +190,16 @@ GCF_Status PL_Connect(const char *path, PL_Baudrate baudrate)
+         return GCF_FAILED;
+     }
+ 
++#ifdef PL_LINUX
++    if (ioctl(platform.fd, TIOCEXCL) != 0)
++    {
++        PL_Printf(DBG_DEBUG, "cannot claim exclusive tty ownership: %s\n", strerror(errno));
++        close(platform.fd);
++        platform.fd = 0;
++        return GCF_FAILED;
++    }
++#endif
++
+     if (baudrate == PL_BAUDRATE_38400)
+     {
+         baudrate1 = B38400;
+@@ -219,6 +231,28 @@ GCF_Status PL_Connect(const char *path, PL_Baudrate baudrate)
++    /* Authorize the opened tty before GCF can send its UART reset/query. */
++    if (PL_RequireUploadAuthorization() != GCF_SUCCESS)
++    {
++        PL_Printf(DBG_DEBUG, "opened tty authorization rejected\n");
++        close(platform.fd);
++        platform.fd = 0;
++        return GCF_FAILED;
++    }
++
+     return GCF_SUCCESS;
+ }
+ 
++int PL_RequireUploadAuthorization(void)
++{
++    struct stat opened;
++    char authorization;
++    if (platform.fd <= 0 || fstat(platform.fd, &opened) != 0 || !S_ISCHR(opened.st_mode))
++        return GCF_FAILED;
++    printf("UPLOAD_GATE_DEVICE:%u:%u\n", major(opened.st_rdev), minor(opened.st_rdev));
++    fflush(stdout);
++    if (read(STDIN_FILENO, &authorization, 1) != 1 || authorization != 'Y')
++        return GCF_FAILED;
++    return GCF_SUCCESS;
++}
++
+ void PL_Disconnect(void)
+ {
+     PL_Printf(DBG_DEBUG, "PL_Disconnect\n");
+@@ -584,4 +609,4 @@ int main(int argc, char *argv[])
+     GCF_Exit(gcf);
+ 
+     return 0;
+-}
+\ No newline at end of file
++}

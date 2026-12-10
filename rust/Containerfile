@@ -1,0 +1,16 @@
+FROM docker.io/library/rust:1-slim-bookworm
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      binutils-arm-none-eabi \
+      python3 \
+      pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add thumbv6m-none-eabi \
+ && rustup component add llvm-tools
+
+RUN mkdir -p /work /cargo-home && chown -R 1000:1000 /work /cargo-home
+ENV CARGO_HOME=/cargo-home
+USER 1000:1000
+WORKDIR /work

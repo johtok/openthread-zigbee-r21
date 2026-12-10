@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ieee802154-mac",
+    "crates/dual-radio",
+    "crates/spinel-rcp",
+    "crates/zigbee-ncp",
+]
+exclude = [
+    "firmware",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+heapless = { version = "0.8", default-features = false }
+ieee802154-mac = { path = "crates/ieee802154-mac" }
+dual-radio = { path = "crates/dual-radio" }
+spinel-rcp = { path = "crates/spinel-rcp" }

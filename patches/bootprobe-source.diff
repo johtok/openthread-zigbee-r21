@@ -1,0 +1,498 @@
+diff --git c/CMakeLists.txt w/CMakeLists.txt
+index 0f0cb21..93f6766 100644
+--- c/CMakeLists.txt
++++ w/CMakeLists.txt
+@@ -5,6 +5,8 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE "STATIC_LIBRARY")
+ 
+ project(ot-samr21 VERSION 0.0.1)
+ 
++option(OT_BOOT_PROBE "Build USB-only startup diagnostic" OFF)
++
+ set(OT_PLATFORM_LIB "openthread-r21")
+  
+ 
+diff --git c/script/buildBootProbeConbee2.sh w/script/buildBootProbeConbee2.sh
+new file mode 100755
+index 0000000..ba03f11
+--- /dev/null
++++ w/script/buildBootProbeConbee2.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++set -euo pipefail
++probe_src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
++probe_build=${OT_CMAKE_BUILD_DIR:-${probe_src}/out/bootProbeConbee2}
++cmake -S "$probe_src" -B "$probe_build" -GNinja \
++  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
++  -DCMAKE_TOOLCHAIN_FILE="$probe_src/src/arm-none-eabi-gcc.cmake" \
++  -DCMAKE_BUILD_TYPE=Release -DOT_PLATFORM=external -DOT_BOOT_PROBE=ON \
++  -DOT_APP_RCP=OFF -DOT_RCP=OFF -DOT_FTD=OFF -DOT_MTD=OFF \
++  -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DDDEL_GCF_BUILD=ON -DTARGET_DEVICE=CONBEE2 "$@"
++cmake --build "$probe_build" --target ot-boot-probe
++"$probe_src/gcc-arm-none-eabi/bin/arm-none-eabi-objcopy" -O binary \
++  "$probe_build/bin/ot-boot-probe" "$probe_build/ot-boot-probe.raw.bin"
+diff --git c/src/BootProbe/CMakeLists.txt w/src/BootProbe/CMakeLists.txt
+new file mode 100644
+index 0000000..de6b9ac
+--- /dev/null
++++ w/src/BootProbe/CMakeLists.txt
+@@ -0,0 +1,5 @@
++add_executable(ot-boot-probe main.c ../HAL/samr21Usb.c)
++target_include_directories(ot-boot-probe PRIVATE ../HAL/include)
++target_link_libraries(ot-boot-probe PRIVATE samr21-CMSIS samr21-tusb -Wl,--gc-sections -Wl,-Map=ot-boot-probe.map)
++target_compile_options(ot-boot-probe PRIVATE -ffunction-sections -fdata-sections -Wall -Wextra)
++set_target_properties(ot-boot-probe PROPERTIES C_STANDARD 99)
+diff --git c/src/BootProbe/README.md w/src/BootProbe/README.md
+new file mode 100644
+index 0000000..b6e88a3
+--- /dev/null
++++ w/src/BootProbe/README.md
+@@ -0,0 +1,69 @@
++# USB boot probe
++
++Build with `bash script/buildBootProbeConbee2.sh`; the script performs no device
++operations. `OT_BOOT_PROBE` defaults OFF. This diagnostic consistently uses the
++E18A register/linker map, which is not a physical silicon identity claim.
++
++Reset masks IRQs before its first stack operation. Main snapshots DID, RCAUSE,
++watchdog state, selected GCLK registers, OSC8M/DFLLCTRL, power masks and boot
++confirmation byte before application peripheral changes. The CMSIS startup still
++sets its normal RAM/USB/DMA QoS and NVM manual-write fields before main. GCLK
++snapshots reflect whichever bank was selected by the inherited state, not all
++clock generators. The current DID and RCAUSE describe this probe boot, never the
++previous failed stock firmware reset.
++
++The probe clears inherited NVIC/SysTick state, services the inherited watchdog,
++and initializes USB CDC. It leaves boot flag 0x4fff unchanged: this is a bounded,
++unconfirmed trial, and boot_flag reports the original value at probe entry.
++No NVM command or row-write helper is linked. The application reads calibration
++fuses and may raise NVMCTRL read wait states, but does not write flash or the
++boot flag. The vector remains at `0x5000` and the existing E18A linker bounds
++are unchanged.
++
++Clock basis: SAM R21 datasheet Atmel-42223G (05/2016), §§13.6, 14.5.3,
++15.6.6–15.6.7, 29.5.3 and tables 42-30/42-39. First move GCLK0 onto OSC8M
++without changing its trim. Before enabling USB, main CPU/AHB moves to the
++factory-trimmed internal DFLL through GCLK0 /2. This gives margin over the USB
++AHB minimum of 8 MHz without running the CPU at an untrimmed 48 MHz. GCLK7 /1
++is assigned to USB only: GCLK0 is main, GCLK2 is the reset WDT path, and the
++pinned upstream uses GCLK3/4 for timer/SPI and the public loader leaves USB
++selected to GCLK5. The probe does not reset GCLK or re-route the WDT; inherited
++active watchdog timing assumes its normal independent clock path.
++
++Erratum 9905: enable the DFLL with ONDEMAND clear before DFLL configuration.
++Apply the OTP coarse trim and characterized fine midpoint in open loop;
++then select USBCRM with its
++1 kHz reference, multiplier 48000, quick lock enabled and chill cycles disabled.
++FSTEP=10 follows the DFLL characterization setup (table 42-40). WAITLOCK=0
++allows calibrated output before SOF. The probe does not poll DFLL status in
++USB recovery after enabling it (erratum 11938); reset and enable synchronization
++gate the USB pull-up instead. No SOF or frequency lock is required to attach.
++
++Every clock or USB synchronization poll has an iteration budget. Failure parks
++with `bootprobe_failure` in RAM, without a software reset or USB report. A
++normal inherited watchdog is serviced only when its CLEAR is not busy.
++An active windowed watchdog is unsupported: the probe does not clear it early
++or attach, and it may then reset naturally. A permanently busy watchdog can
++also reset naturally. These and a bus-level stall are not software timeouts.
++The model verifies register ordering, not oscillator tolerance, the actual
++v2.07 handoff state, USB enumeration, or cold boot admission.
++
++No radio/SPI/Thread initialization occurs. The product string is
++`ConBee II boot probe`. With DTR asserted the probe repeatedly emits ASCII:
++
++```
++BOOT seq=XXXXXXXX did=XXXXXXXX rcause=XX wdt_ctrl=XX wdt_config=XX wdt_ewctrl=XX osc8m=XXXXXXXX dfllctrl=XXXXXXXX gclk_genctrl=XXXXXXXX gclk_clkctrl=XXXX ahbmask=XXXXXXXX apbbmask=XXXXXXXX boot_flag=XX clock_v=1 clock_path=dfll_usbcrm_g7_main_div2
++```
++
++The clock suffix identifies the configured path, not measured frequencies or
++SOF lock. A leading newline frames every record. Writes retain their offset until accepted
++by TinyUSB, and reconnect clears partial output before a fresh record. Sequence
++numbers count generated lines, not confirmed host delivery. Input is discarded
++except the existing 13-byte GCFFlasher reset signature; matching spans read
++chunks even when DTR is false; only USB unmount clears the partial match.
++DTR gates output only. No printf or dynamic allocation is used. The first connection/reconnection line is immediate. Further completed lines
++are spaced by at least 1000 USB SOF frames using the 11-bit DEVICE.FNUM delta,
++without SysTick or a new clock assumption. Partial lines retain their offset
++until accepted. Host capture should retain raw input for the 30-second trial. A BOOT line
++proves only this probe's handoff and USB path. Restore the pinned official
++Thread image using the separate flash-official command after the experiment.
+diff --git c/src/BootProbe/main.c w/src/BootProbe/main.c
+new file mode 100644
+index 0000000..5158d63
+--- /dev/null
++++ w/src/BootProbe/main.c
+@@ -0,0 +1,249 @@
++/* USB-only boot handoff diagnostic. */
++#include "samr21.h"
++#include "samr21Usb.h"
++#include "tusb.h"
++
++static struct {
++    uint32_t did, osc8m, dfllctrl, gclk_genctrl, gclk_clkctrl;
++    uint32_t ahbmask, apbbmask;
++    uint8_t rcause, wdt_ctrl, wdt_config, wdt_ewctrl, boot_flag;
++} snapshot;
++static char line[384];
++static uint16_t length, offset;
++static uint32_t sequence;
++static const uint8_t reset_signature[] = {
++    0xc0, 0x0b, 0x03, 0x00, 0x0c, 0x00, 0x05, 0x00,
++    0x26, 0x02, 0x00, 0x00, 0x00
++};
++static uint8_t reset_match;
++
++/* Native register model intercepts volatile MMIO; target uses its CMSIS access widths. */
++#ifndef BP_READ
++#define BP_READ(reg) (reg)
++#define BP_WRITE(reg, value) ((reg) = (value))
++#endif
++#define BP_SELECT(reg, id) BP_WRITE(*(volatile uint8_t *)&(reg), (id))
++#define BP_BUDGET 1000000u
++#define BP_USB_GEN 7u
++
++enum bootprobe_failure {
++    BP_OK, BP_WDT_WINDOW, BP_OSC8M, BP_GCLK_IDLE, BP_MAIN_OSC8M,
++    BP_USB_LOCKED, BP_USB_DISABLE, BP_DFLL_ENABLE, BP_DFLL_CAL,
++    BP_DFLL_MUL, BP_USB_GENERATOR, BP_USB_CHANNEL, BP_BUS_CLOCKS,
++    BP_DFLL_RECOVERY, BP_FLASH_TIMING, BP_MAIN_DFLL, BP_USB_RESET, BP_USB_ENABLE
++};
++/* Debugger/RAM only, valid while this app is running; not a USB error record. */
++static volatile enum bootprobe_failure bootprobe_failure;
++
++void bootprobe_watchdog_service(void)
++{
++    if ((snapshot.wdt_ctrl & (WDT_CTRL_ENABLE | WDT_CTRL_ALWAYSON)) &&
++        !(snapshot.wdt_ctrl & WDT_CTRL_WEN) && !WDT->STATUS.bit.SYNCBUSY)
++        BP_WRITE(WDT->CLEAR.reg, WDT_CLEAR_CLEAR_KEY_Val);
++}
++
++static void bootprobe_park(enum bootprobe_failure reason)
++{
++    bootprobe_failure = reason;
++    for (;;) {
++        bootprobe_watchdog_service();
++        __NOP();
++    }
++}
++
++void bootprobe_usb_sync_failed(bool enabling)
++{
++    bootprobe_park(enabling ? BP_USB_ENABLE : BP_USB_RESET);
++}
++
++static bool wait_gclk(void)
++{
++    for (uint32_t n = BP_BUDGET; n; --n) {
++        if (!(BP_READ(GCLK->STATUS.reg) & GCLK_STATUS_SYNCBUSY)) return true;
++        bootprobe_watchdog_service();
++    }
++    return false;
++}
++
++static bool wait_sysctrl(uint32_t flag)
++{
++    for (uint32_t n = BP_BUDGET; n; --n) {
++        if (BP_READ(SYSCTRL->PCLKSR.reg) & flag) return true;
++        bootprobe_watchdog_service();
++    }
++    return false;
++}
++
++static bool generator_source(uint8_t id, uint32_t source)
++{
++    uint32_t control = id | source | GCLK_GENCTRL_GENEN;
++    BP_WRITE(GCLK->GENCTRL.reg, control);
++    return wait_gclk();
++}
++
++static bool generator_divider(uint8_t id, uint32_t div)
++{
++    uint32_t control = id | GCLK_GENDIV_DIV(div);
++    BP_WRITE(GCLK->GENDIV.reg, control);
++    return wait_gclk();
++}
++
++static enum bootprobe_failure configure_usb_clock(void)
++{
++    if ((snapshot.wdt_ctrl & (WDT_CTRL_ENABLE | WDT_CTRL_ALWAYSON)) &&
++        (snapshot.wdt_ctrl & WDT_CTRL_WEN)) return BP_WDT_WINDOW;
++    bootprobe_watchdog_service();
++    /* Hand off CPU/AHB to OSC8M before changing an inherited DFLL. Preserve factory trim. */
++    const uint32_t osc = ((SYSCTRL->OSC8M.reg & SYSCTRL_OSC8M_MASK) &
++                          ~(SYSCTRL_OSC8M_PRESC_Msk | SYSCTRL_OSC8M_ONDEMAND)) | SYSCTRL_OSC8M_ENABLE;
++    BP_WRITE(SYSCTRL->OSC8M.reg, osc);
++    if (!wait_sysctrl(SYSCTRL_PCLKSR_OSC8MRDY)) return BP_OSC8M;
++    if (!wait_gclk()) return BP_GCLK_IDLE;
++    if (!generator_source(0, GCLK_GENCTRL_SRC_OSC8M) || !generator_divider(0, 2)) return BP_MAIN_OSC8M;
++
++    BP_SELECT(GCLK->CLKCTRL.reg, GCLK_CLKCTRL_ID_USB_Val);
++    uint16_t inherited = GCLK->CLKCTRL.reg;
++    if (inherited & GCLK_CLKCTRL_WRTLOCK) return BP_USB_LOCKED;
++    if (inherited & GCLK_CLKCTRL_CLKEN) {
++        /* Route to running GCLK0 while clearing CLKEN so sync cannot stall on a stopped generator. */
++        BP_WRITE(GCLK->CLKCTRL.reg, GCLK_CLKCTRL_ID_USB_Val | GCLK_CLKCTRL_GEN(0));
++        if (!wait_gclk() || (GCLK->CLKCTRL.reg & GCLK_CLKCTRL_CLKEN)) return BP_USB_DISABLE;
++    }
++
++    /* Atmel-42223G §15.6.7 and erratum 9905: clear ONDEMAND and enable open-loop FIRST
++     * (DFLLRDY is 0 while disabled), then configure calibration/multiplier/USBCRM on OSC8M. */
++    BP_WRITE(SYSCTRL->DFLLCTRL.reg, SYSCTRL_DFLLCTRL_ENABLE);
++    if (!wait_sysctrl(SYSCTRL_PCLKSR_DFLLRDY)) return BP_DFLL_ENABLE;
++    uint32_t coarse = (*(const volatile uint32_t *)FUSES_DFLL48M_COARSE_CAL_ADDR &
++                       FUSES_DFLL48M_COARSE_CAL_Msk) >> FUSES_DFLL48M_COARSE_CAL_Pos;
++    if (coarse == (FUSES_DFLL48M_COARSE_CAL_Msk >> FUSES_DFLL48M_COARSE_CAL_Pos)) return BP_DFLL_CAL;
++    /* Open-loop startup point characterized in table 42-39. */
++    uint32_t calibration = SYSCTRL_DFLLVAL_COARSE(coarse) | SYSCTRL_DFLLVAL_FINE(512u);
++    BP_WRITE(SYSCTRL->DFLLVAL.reg, calibration);
++    if (!wait_sysctrl(SYSCTRL_PCLKSR_DFLLRDY)) return BP_DFLL_CAL;
++    /* USBCRM uses the 1 kHz SOF reference with fixed COARSE; FSTEP=10 (table 42-40). */
++    const uint32_t mul = SYSCTRL_DFLLMUL_MUL(48000u) | SYSCTRL_DFLLMUL_FSTEP(10u);
++    BP_WRITE(SYSCTRL->DFLLMUL.reg, mul);
++    if (!wait_sysctrl(SYSCTRL_PCLKSR_DFLLRDY)) return BP_DFLL_MUL;
++    /* Switch DFLL to USBCRM (WAITLOCK=0) while CPU is still safely on OSC8M; USB is not
++     * enabled/suspended yet (erratum 11938 applies after USB suspend). No unsynced DFLL reads. */
++    const uint16_t recovery = SYSCTRL_DFLLCTRL_ENABLE | SYSCTRL_DFLLCTRL_MODE |
++                              SYSCTRL_DFLLCTRL_USBCRM | SYSCTRL_DFLLCTRL_CCDIS;
++    BP_WRITE(SYSCTRL->DFLLCTRL.reg, recovery);
++    if (!wait_sysctrl(SYSCTRL_PCLKSR_DFLLRDY)) return BP_DFLL_RECOVERY;
++
++    if (!generator_divider(BP_USB_GEN, 0) || !generator_source(BP_USB_GEN, GCLK_GENCTRL_SRC_DFLL48M))
++        return BP_USB_GENERATOR;
++    const uint16_t route = GCLK_CLKCTRL_ID_USB_Val | GCLK_CLKCTRL_GEN(BP_USB_GEN);
++    BP_WRITE(GCLK->CLKCTRL.reg, route);
++    if (!wait_gclk()) return BP_USB_CHANNEL;
++    BP_WRITE(GCLK->CLKCTRL.reg, route | GCLK_CLKCTRL_CLKEN);
++    if (!wait_gclk()) return BP_USB_CHANNEL;
++
++    /* §29.5.3 USB needs >=8 MHz AHB; OSC8M alone has no tolerance margin.
++     * Use the calibrated internal DFLL through GCLK0 /2 (24 MHz), USB through GCLK7 /1 (48 MHz).
++     * Increase flash READ wait states if needed; no NVM command or array write. */
++    if ((NVMCTRL->CTRLB.reg & NVMCTRL_CTRLB_RWS_Msk) < NVMCTRL_CTRLB_RWS_HALF)
++        BP_WRITE(NVMCTRL->CTRLB.reg, NVMCTRL->CTRLB.reg | NVMCTRL_CTRLB_RWS_HALF);
++    if ((NVMCTRL->CTRLB.reg & NVMCTRL_CTRLB_RWS_Msk) < NVMCTRL_CTRLB_RWS_HALF) return BP_FLASH_TIMING;
++    if (!generator_source(0, GCLK_GENCTRL_SRC_DFLL48M)) return BP_MAIN_DFLL;
++    BP_WRITE(PM->CPUSEL.reg, PM_CPUSEL_CPUDIV_DIV1);
++    BP_WRITE(PM->APBBSEL.reg, PM_APBBSEL_APBBDIV_DIV1);
++    BP_WRITE(PM->AHBMASK.reg, PM->AHBMASK.reg | PM_AHBMASK_USB);
++    BP_WRITE(PM->APBBMASK.reg, PM->APBBMASK.reg | PM_APBBMASK_USB);
++    if (PM->CPUSEL.reg != PM_CPUSEL_CPUDIV_DIV1 || PM->APBBSEL.reg != PM_APBBSEL_APBBDIV_DIV1 ||
++        !(PM->AHBMASK.reg & PM_AHBMASK_USB) || !(PM->APBBMASK.reg & PM_APBBMASK_USB)) return BP_BUS_CLOCKS;
++    return BP_OK;
++}
++static void text(const char *value)
++{
++    while (*value && length < sizeof(line)) line[length++] = *value++;
++}
++static void field(const char *name, uint32_t value, unsigned digits)
++{
++    static const char hex[] = "0123456789ABCDEF";
++    text(name);
++    for (unsigned i = digits; i; --i)
++        if (length < sizeof(line)) line[length++] = hex[(value >> ((i-1)*4)) & 15];
++}
++static void make_line(void)
++{
++    length = offset = 0;
++    text("\nBOOT ");
++    field("seq=", sequence++, 8);
++    field(" did=", snapshot.did, 8);
++    field(" rcause=", snapshot.rcause, 2);
++    field(" wdt_ctrl=", snapshot.wdt_ctrl, 2);
++    field(" wdt_config=", snapshot.wdt_config, 2);
++    field(" wdt_ewctrl=", snapshot.wdt_ewctrl, 2);
++    field(" osc8m=", snapshot.osc8m, 8);
++    field(" dfllctrl=", snapshot.dfllctrl, 8);
++    field(" gclk_genctrl=", snapshot.gclk_genctrl, 8);
++    field(" gclk_clkctrl=", snapshot.gclk_clkctrl, 4);
++    field(" ahbmask=", snapshot.ahbmask, 8);
++    field(" apbbmask=", snapshot.apbbmask, 8);
++    field(" boot_flag=", snapshot.boot_flag, 2);
++    text(" clock_v=1 clock_path=dfll_usbcrm_g7_main_div2\n");
++}
++int main(void)
++{
++    /* Snapshot before this application changes peripheral state. */
++    snapshot.did = DSU->DID.reg;
++    snapshot.rcause = PM->RCAUSE.reg;
++    snapshot.wdt_ctrl = WDT->CTRL.reg;
++    snapshot.wdt_config = WDT->CONFIG.reg;
++    snapshot.wdt_ewctrl = WDT->EWCTRL.reg;
++    snapshot.osc8m = SYSCTRL->OSC8M.reg;
++    snapshot.dfllctrl = SYSCTRL->DFLLCTRL.reg;
++    snapshot.gclk_genctrl = GCLK->GENCTRL.reg;
++    snapshot.gclk_clkctrl = GCLK->CLKCTRL.reg;
++    snapshot.ahbmask = PM->AHBMASK.reg;
++    snapshot.apbbmask = PM->APBBMASK.reg;
++    snapshot.boot_flag = *(volatile uint8_t *)0x4fff;
++    NVIC->ICER[0] = 0xffffffffu;
++    NVIC->ICPR[0] = 0xffffffffu;
++    SysTick->CTRL = 0;
++    SysTick->VAL = 0;
++    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
++    enum bootprobe_failure clock = configure_usb_clock();
++    if (clock != BP_OK) bootprobe_park(clock);
++    samr21Usb_init();
++    tusb_init();
++    __enable_irq();
++    bool was_connected = false;
++    bool line_sent = false;
++    uint16_t last_frame = 0;
++    for (;;) {
++        bootprobe_watchdog_service();
++        tud_task();
++        if (!tud_mounted()) reset_match = 0;
++        uint8_t input[64];
++        uint32_t count = tud_cdc_read(input, sizeof(input));
++        for (uint32_t i = 0; i < count; ++i) {
++            if (input[i] == reset_signature[reset_match]) {
++                if (++reset_match == sizeof(reset_signature)) NVIC_SystemReset();
++            } else reset_match = input[i] == reset_signature[0] ? 1 : 0;
++        }
++        bool connected = tud_cdc_connected();
++        if (!connected) {
++            if (was_connected) tud_cdc_write_clear();
++            offset = length = 0;
++            line_sent = false;
++        } else {
++            uint16_t frame = USB->DEVICE.FNUM.bit.FNUM & 0x7ffu;
++            if (offset == length &&
++                (!line_sent || ((frame - last_frame) & 0x7ffu) >= 1000u)) {
++                make_line();
++            }
++            if (offset < length) {
++                offset += tud_cdc_write(line + offset, length - offset);
++                tud_cdc_write_flush();
++                if (offset == length) {
++                    last_frame = frame;
++                    line_sent = true;
++                }
++            }
++        }
++        was_connected = connected;
++    }
++}
+diff --git c/src/CMakeLists.txt w/src/CMakeLists.txt
+index 212d3d1..1725d87 100755
+--- c/src/CMakeLists.txt
++++ w/src/CMakeLists.txt
+@@ -1,3 +1,8 @@
++if(OT_BOOT_PROBE)
++    add_subdirectory(BootProbe)
++    return()
++endif()
++
+ add_library(openthread-r21
+     HAL/samr21Clock.c
+     HAL/samr21SysTick.c
+diff --git c/third_party/CMSIS/r21/source/gcc/startup_samr21.c w/third_party/CMSIS/r21/source/gcc/startup_samr21.c
+index 75d3bfe..35fc20c 100644
+--- c/third_party/CMSIS/r21/source/gcc/startup_samr21.c
++++ w/third_party/CMSIS/r21/source/gcc/startup_samr21.c
+@@ -202,7 +202,16 @@ const DeviceVectors exception_table = {
+  * \brief This is the code that gets called on processor reset.
+  * To initialize the device, and call the main() routine.
+  */
++#ifdef OT_BOOT_PROBE
++void BootProbe_ResetBody(void);
++__attribute__((naked)) void Reset_Handler(void)
++{
++        __asm volatile ("cpsid i\n b BootProbe_ResetBody");
++}
++void BootProbe_ResetBody(void)
++#else
+ void Reset_Handler(void)
++#endif
+ {
+         uint32_t *pSrc, *pDest;
+ 
+diff --git c/third_party/CMakeLists.txt w/third_party/CMakeLists.txt
+index 0c5f222..a2d0957 100644
+--- c/third_party/CMakeLists.txt
++++ w/third_party/CMakeLists.txt
+@@ -34,7 +34,12 @@ if(OT_CFLAGS MATCHES "-pedantic-errors")
+ endif()
+ 
+ 
+-set(SAMR21_PLATFORM_DEFINES "__SAMR21G18A__")
++if(OT_BOOT_PROBE)
++    set(SAMR21_PLATFORM_DEFINES "__SAMR21E18A__" "OT_BOOT_PROBE=1")
++    add_compile_options(-ffunction-sections -fdata-sections)
++else()
++    set(SAMR21_PLATFORM_DEFINES "__SAMR21G18A__")
++endif()
+ 
+ if(TARGET_DEVICE STREQUAL  "CONBEE2")
+     list(APPEND SAMR21_PLATFORM_DEFINES "TARGET_DEVICE=CONBEE2")
+@@ -70,7 +75,7 @@ target_link_libraries(samr21-tusb
+     PRIVATE
+         samr21-CMSIS
+         ot-config
+-        openthread-r21
++        $<$<NOT:$<BOOL:${OT_BOOT_PROBE}>>:openthread-r21>
+ )
+ 
+ message("OT DEFINES ${OT_PLATFORM_DEFINES}")
+diff --git c/third_party/tinyusb_config/usb_descriptors.c w/third_party/tinyusb_config/usb_descriptors.c
+index e062265..ecc771d 100644
+--- c/third_party/tinyusb_config/usb_descriptors.c
++++ w/third_party/tinyusb_config/usb_descriptors.c
+@@ -233,7 +233,11 @@ char const* string_desc_arr [] =
+ {
+   (const char[]) { 0x09, 0x04 },              // 0: is supported language is English (0x0409)
+   "dresden elektronik",                       // 1: Manufacturer
++#ifdef OT_BOOT_PROBE
++  "ConBee II boot probe",                    // 2: Product
++#else
+   "Thread RCP [ConBee II]",                   // 2: Product
++#endif
+   "123456789",                                // 3: Serials, should use chip ID
+   "TinyUSB CDC",                              // 4: CDC Interface
+ };
+diff --git c/third_party/tinyusb_modified/src/portable/microchip/samr/dcd_samr.c w/third_party/tinyusb_modified/src/portable/microchip/samr/dcd_samr.c
+index e5ce99f..c68bae6 100644
+--- c/third_party/tinyusb_modified/src/portable/microchip/samr/dcd_samr.c
++++ w/third_party/tinyusb_modified/src/portable/microchip/samr/dcd_samr.c
+@@ -81,8 +81,18 @@ void dcd_init (uint8_t rhport)
+ 
+   // Reset to get in a clean state.
+   USB->DEVICE.CTRLA.bit.SWRST = true;
++#ifdef OT_BOOT_PROBE
++  extern void bootprobe_watchdog_service(void);
++  extern void bootprobe_usb_sync_failed(bool enabling);
++  uint32_t budget = 1000000u;
++  while (USB->DEVICE.CTRLA.bit.SWRST || USB->DEVICE.SYNCBUSY.bit.SWRST) {
++    bootprobe_watchdog_service();
++    if (--budget == 0) bootprobe_usb_sync_failed(false);
++  }
++#else
+   while (USB->DEVICE.SYNCBUSY.bit.SWRST == 0) {}
+   while (USB->DEVICE.SYNCBUSY.bit.SWRST == 1) {}
++#endif
+ 
+   USB->DEVICE.PADCAL.bit.TRANSP = (*((uint32_t*) USB_FUSES_TRANSP_ADDR) & USB_FUSES_TRANSP_Msk) >> USB_FUSES_TRANSP_Pos;
+   USB->DEVICE.PADCAL.bit.TRANSN = (*((uint32_t*) USB_FUSES_TRANSN_ADDR) & USB_FUSES_TRANSN_Msk) >> USB_FUSES_TRANSN_Pos;
+@@ -95,8 +105,24 @@ void dcd_init (uint8_t rhport)
+   USB->DEVICE.DESCADD.reg = (uint32_t) &sram_registers;
++#ifdef OT_BOOT_PROBE
++  // Keep the pull-up off until the USB domain acknowledges enable.
++  USB->DEVICE.CTRLB.reg = USB_DEVICE_CTRLB_SPDCONF_FS | USB_DEVICE_CTRLB_DETACH;
++#else
+   USB->DEVICE.CTRLB.reg = USB_DEVICE_CTRLB_SPDCONF_FS;
++#endif
+   USB->DEVICE.CTRLA.reg = USB_CTRLA_MODE_DEVICE | USB_CTRLA_ENABLE | USB_CTRLA_RUNSTDBY;
++#ifdef OT_BOOT_PROBE
++  budget = 1000000u;
++  while (USB->DEVICE.SYNCBUSY.bit.ENABLE || !USB->DEVICE.CTRLA.bit.ENABLE) {
++    bootprobe_watchdog_service();
++    if (--budget == 0) bootprobe_usb_sync_failed(true);
++  }
++#else
+   while (USB->DEVICE.SYNCBUSY.bit.ENABLE == 1) {}
++#endif
+ 
+   USB->DEVICE.INTFLAG.reg |= USB->DEVICE.INTFLAG.reg; // clear pending
+   USB->DEVICE.INTENSET.reg = /* USB_DEVICE_INTENSET_SOF | */ USB_DEVICE_INTENSET_EORST;
++#ifdef OT_BOOT_PROBE
++  USB->DEVICE.CTRLB.reg &= ~USB_DEVICE_CTRLB_DETACH;
++#endif
+ }
