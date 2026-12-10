@@ -1,0 +1,42 @@
+# Docker Compose stack for OpenThread Border Router (OTBR) + Matter Server
+# using ConBee II DualProto USB CDC 1 (...-if02) alongside Home Assistant.
+#
+# Usage:
+#   export CONBEE2_THREAD_DEV="/dev/serial/by-id/usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DualProto__Zigbee+Thread__<SERIAL>-if02"
+#   export OT_INFRA_IF="eth0"
+#   docker compose -f deploy/compose.yaml up -d
+
+services:
+  otbr:
+    image: openthread/otbr:latest
+    container_name: otbr
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    environment:
+      OT_RCP_DEVICE: "spinel+hdlc+uart:///dev/ttyRCP?uart-baudrate=115200"
+      OT_INFRA_IF: "${OT_INFRA_IF:-eth0}"
+      OT_THREAD_IF: "wpan0"
+      OT_REST_LISTEN_ADDR: "127.0.0.1"
+      OT_REST_LISTEN_PORT: "8081"
+    devices:
+      - "${CONBEE2_THREAD_DEV:-/dev/conbee2-thread}:/dev/ttyRCP"
+      - "/dev/net/tun:/dev/net/tun"
+    volumes:
+      - ./otbr-data:/var/lib/thread
+
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    container_name: matter-server
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - apparmor=unconfined
+    command:
+      - --storage-path
+      - /data
+      - --primary-interface
+      - "${OT_INFRA_IF:-eth0}"
+    volumes:
+      - ./matter-data:/data
+      - /run/dbus:/run/dbus:ro
